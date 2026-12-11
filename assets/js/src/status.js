@@ -180,7 +180,15 @@ export function initPolling( jobId ) {
 		}
 		hideScanNotice( statusSection );
 		loadResults( jobId ).then( function ( res ) {
-			showSummary( statusSection, status, res.rows, completed || total, payload.data.findings, payload.data.summary, res.failed );
+			showSummary( statusSection, {
+				status: status,
+				rows: res.rows,
+				scanned: completed || total,
+				findings: payload.data.findings,
+				summary: payload.data.summary,
+				failed: res.failed,
+				reason: payload.data.reason,
+			} );
 			// The history table at the bottom gains a row for this run without a
 			// page reload (the server archived it when completion was observed).
 			refreshHistory();
@@ -214,15 +222,17 @@ export function initPolling( jobId ) {
 	 * signal.
 	 *
 	 * @param {Element} statusSection Progress section.
-	 * @param {string}  status       Final job status ('completed' or 'failed').
-	 * @param {Array<{file_path: string, status: string}>} rows Result rows.
-	 * @param {number}  scanned      Files scanned, from the status counters.
-	 * @param {number|undefined} findings Non-clean count from the scanner summary.
-	 * @param {Object|undefined} summary  Per-verdict counters from the scanner.
-	 * @param {boolean} failed          The results request itself failed (distinct
-	 *                                  from a legitimately empty row list).
+	 * @param {Object}  data           Completion payload:
+	 *        {string}  status   Final job status ('completed' or 'failed').
+	 *        {Array}   rows     Result rows.
+	 *        {number}  scanned  Files scanned, from the status counters.
+	 *        {number|undefined} findings Malicious+suspicious count.
+	 *        {Object|undefined} summary  Per-verdict counters.
+	 *        {boolean} failed   The results request itself failed (distinct
+	 *                          from a legitimately empty row list).
+	 *        {string|undefined} reason  Failure cause code for failed jobs.
 	 */
-	function showSummary( statusSection, status, rows, scanned, findings, summary, failed ) {
+	function showSummary( statusSection, data ) {
 		const summaryEl = statusSection.parentElement
 			? statusSection.parentElement.querySelector( '.iss-scan-summary' )
 			: null;
@@ -230,30 +240,47 @@ export function initPolling( jobId ) {
 			return;
 		}
 
+		const rows = data.rows || [];
+		const scanned = data.scanned;
+		const findings = data.findings;
+		const summary = data.summary;
+		const failed = data.failed;
+		const payloadReason = data.reason;
+
 		const i18n = CFG.i18n || {};
 		let text;
 		let skin;
-		let note = '';
+		const notes = [];
+		const status = data.status;
 		if ( 'failed' === status ) {
 			text = i18n.scanFailed || 'Scan failed.';
 			skin = 'iss-scan-summary--failed';
+			// Name the actual cause when the server provided one: a stalled
+			// job must not read like a generic scanner error.
+			if ( 'state_expired' === payloadReason ) {
+				notes.push( i18n.scanFailedExpired || 'The scan was interrupted: its progress state expired while the scan was still running.' );
+			} else if ( 'unresolvable_action' === payloadReason ) {
+				notes.push( i18n.scanFailedUnresolved || 'The scan was interrupted: the scanner requested a file that is not part of this scan.' );
+			}
 		} else {
 			// rows alone are unreliable at completion: the scanner trims the
 			// per-file list once the job is done and may return it empty at
 			// the instant of completion, so the counts come from the status
-			// payload (status counters + scanner summary).
-			const suspicious = 'number' === typeof findings
+			// payload (status counters + scanner summary). `findings` counts
+			// malicious + suspicious only — `unknown` means "no verdict yet"
+			// and is surfaced as an incompleteness note below.
+			const threats = 'number' === typeof findings
 				? findings
 				: rows.filter( function ( row ) {
-					return row.status && 'clean' !== row.status;
+					return row.status && 'clean' !== row.status && 'unknown' !== row.status;
 				} ).length;
 			const total = scanned || rows.length;
 
-			if ( suspicious > 0 ) {
+			if ( threats > 0 ) {
 				const breakdown = verdictBreakdown( summary, i18n );
 				text = ( i18n.scanCompletedFindings || 'Scan completed: {scanned} files scanned — {threats} threats found ({breakdown}).' )
 					.replace( '{scanned}', String( total ) )
-					.replace( '{threats}', String( suspicious ) )
+					.replace( '{threats}', String( threats ) )
 					.replace( '{breakdown}', breakdown );
 				// `summary` may be absent in older payloads: the template then
 				// keeps a dangling " ( )" tail that must not be shown.
@@ -262,25 +289,31 @@ export function initPolling( jobId ) {
 				}
 				skin = 'iss-scan-summary--findings';
 
-				// Findings without rows have two distinct causes. The scanner
-				// may trim the per-file list once a job completes (final for
-				// this run — a re-scan would burn quota), or the results
-				// request may have failed. Say which — and for the failure
-				// case do not point at a reload (the active job is already
-				// cleared, so a reload has no id to re-fetch) or at the
-				// history (it is archived from the same call and can hold
-				// the count without the files).
+				// Findings without rows have two distinct causes: the results
+				// request failed, or the scanner returned an empty list. For
+				// neither is a re-scan the right advice (it burns quota and
+				// runs the same protocol); the history may hold the files,
+				// because it is archived from the same completion poll.
 				if ( rows.length === 0 ) {
-					note = failed
+					notes.push( failed
 						? ( i18n.scanFindingsListError
-							|| 'The file list could not be loaded from the scanner. The counts above come from the scanner\'s own summary; the list is not available for this run.' )
+							|| 'The file list could not be loaded from the scanner after several attempts. The counts above are authoritative; the scan history below may hold the files from this run.' )
 						: ( i18n.scanFindingsNoList
-							|| 'The scanner did not return the per-file list, so the files themselves are not shown. Run the scan again to list them.' );
+							|| 'The scanner did not return the per-file list, so the files themselves are not shown here. The counts above are authoritative; the scan history below may hold the files from this run.' ) );
 				}
 			} else {
 				text = ( i18n.scanCompletedClean || 'Scan completed: {scanned} files scanned — no threats found.' )
 					.replace( '{scanned}', String( total ) );
 				skin = 'iss-scan-summary--clean';
+			}
+
+			// Files the scanner has no verdict for yet (deferred under load):
+			// not a threat, but the run is incomplete — a re-scan is exactly
+			// the right remedy here, so it is the only note saying so.
+			const unknown = summary ? ( Number( summary.unknown ) || 0 ) : 0;
+			if ( unknown > 0 ) {
+				notes.push( ( i18n.scanUnknownNote || '{count} files were not scanned (no verdict yet). Run the scan again to cover them.' )
+					.replace( '{count}', String( unknown ) ) );
 			}
 		}
 
@@ -288,17 +321,18 @@ export function initPolling( jobId ) {
 		summaryEl.className = 'iss-scan-summary mb-4 rounded-lg border px-4 py-3 text-sm ' + skin;
 		summaryEl.hidden = false;
 
-		if ( '' !== note ) {
+		notes.forEach( function ( note ) {
 			const noteEl = document.createElement( 'p' );
 			noteEl.className = 'mt-1 text-xs opacity-75';
 			noteEl.textContent = note;
 			summaryEl.appendChild( noteEl );
-		}
+		} );
 	}
 
 	/**
 	 * Builds the "N malicious, N suspicious" part of the completion summary
 	 * from the scanner's per-verdict counters, skipping zero categories.
+	 * `unknown` is excluded: it means "no verdict yet", not a threat.
 	 *
 	 * @param {Object|undefined} summary Per-verdict counters.
 	 * @param {Object}           i18n    Translated labels.
@@ -311,7 +345,6 @@ export function initPolling( jobId ) {
 		const labels = {
 			malicious: i18n.verdictMalicious || 'malicious',
 			suspicious: i18n.verdictSuspicious || 'suspicious',
-			unknown: i18n.verdictUnknown || 'unknown',
 		};
 		const parts = [];
 		Object.keys( labels ).forEach( function ( key ) {

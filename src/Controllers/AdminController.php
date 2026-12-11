@@ -161,11 +161,13 @@ final class AdminController {
 					'scanCompleted'         => __( 'Scan completed: {scanned} files scanned, {suspicious} suspicious.', 'integrum-security-scanner' ),
 					'scanCompletedClean'    => __( 'Scan completed: {scanned} files scanned — no threats found.', 'integrum-security-scanner' ),
 					'scanCompletedFindings' => __( 'Scan completed: {scanned} files scanned — {threats} threats found ({breakdown}).', 'integrum-security-scanner' ),
-					'scanFindingsNoList'    => __( 'The scanner did not return the per-file list, so the files themselves are not shown. Run the scan again to list them.', 'integrum-security-scanner' ),
-					'scanFindingsListError'  => __( 'The file list could not be loaded from the scanner. The counts above come from the scanner\'s own summary; the list is not available for this run.', 'integrum-security-scanner' ),
+					'scanFindingsNoList'    => __( 'The scanner did not return the per-file list, so the files themselves are not shown here. The counts above are authoritative; the scan history below may hold the files from this run.', 'integrum-security-scanner' ),
+					'scanFindingsListError' => __( 'The file list could not be loaded from the scanner after several attempts. The counts above are authoritative; the scan history below may hold the files from this run.', 'integrum-security-scanner' ),
+					'scanUnknownNote'       => __( '{count} files were not scanned (no verdict yet). Run the scan again to cover them.', 'integrum-security-scanner' ),
+					'scanFailedExpired'     => __( 'The scan was interrupted: its progress state expired while the scan was still running.', 'integrum-security-scanner' ),
+					'scanFailedUnresolved'  => __( 'The scan was interrupted: the scanner requested a file that is not part of this scan.', 'integrum-security-scanner' ),
 					'verdictMalicious'      => __( 'malicious', 'integrum-security-scanner' ),
 					'verdictSuspicious'     => __( 'suspicious', 'integrum-security-scanner' ),
-					'verdictUnknown'        => __( 'unknown', 'integrum-security-scanner' ),
 					'scanFailed'            => __( 'Scan failed.', 'integrum-security-scanner' ),
 					'historyLoading'        => __( 'Loading…', 'integrum-security-scanner' ),
 					'historyClean'          => __( 'No problem files in this scan.', 'integrum-security-scanner' ),
@@ -617,12 +619,18 @@ final class AdminController {
 		$site_id  = $this->storage->get_site_id();
 		$site_key = $this->storage->get_site_key();
 		$has_key  = null !== $site_key && '' !== $site_key;
-		// The job id shown to the UI comes ONLY from the one-shot started_job
-		// transient, so reloading the page (or opening it fresh) does not pick
-		// up a previously started scan and resume polling. The scan keeps running
-		// server-side while the original tab polls; a reload simply returns the
-		// UI to idle rather than silently continuing.
-		$job_id      = $this->consume_started_job();
+		// The job id shown to the UI comes from the one-shot started_job
+		// transient first (it carries the "just started" notice flow), and
+		// otherwise falls back to the active-job pointer. The fallback makes
+		// "reload the page to resume monitoring" true: hash/upload actions
+		// are driven only by the status poll, so without a client a big scan
+		// freezes on needs_sha256 / needs_upload. The pointer is cleared the
+		// moment completion is observed, so a reload after the end lands on
+		// the idle screen with the run in history.
+		$job_id = $this->consume_started_job();
+		if ( '' === $job_id ) {
+			$job_id = $this->active_job->get();
+		}
 		$notice      = $this->consume_notice();
 		$dir_options = $this->directory_options();
 		$settings    = $this->load_scan_settings();

@@ -203,7 +203,7 @@ final class ImunifyScanner implements \Integrum\SecurityScanner\Contracts\Scanne
 					)
 				);
 
-				return $this->failed_status();
+				return $this->failed_status( 'state_expired' );
 			}
 
 			// A needs_* action referencing a file_index that is not in the
@@ -220,7 +220,7 @@ final class ImunifyScanner implements \Integrum\SecurityScanner\Contracts\Scanne
 					)
 				);
 
-				return $this->failed_status();
+				return $this->failed_status( 'unresolvable_action' );
 			}
 
 			$this->process_actions( $scan_job_id, $key, $body );
@@ -372,19 +372,22 @@ final class ImunifyScanner implements \Integrum\SecurityScanner\Contracts\Scanne
 	}
 
 	/**
-	 * Counts files that are anything but clean.
+	 * Counts files that carry a malware verdict.
 	 *
-	 * The scanner trims the per-file list once the job completes (it only
-	 * keeps notable entries) and may even return it empty at the instant of
-	 * completion, so counting rows loses findings. The summary block is the
-	 * authoritative source; the per-file verdicts are the fallback for
-	 * responses without one (older payloads, test mocks).
+	 * `unknown` is deliberately excluded: by the Imunify Connect contract it
+	 * means "no verdict yet" (the server deferred or did not finish the
+	 * file), not a threat. Counting it produced red "N threats found"
+	 * summaries for scans that simply had not covered every file; the UI
+	 * surfaces the unknown count separately as an incompleteness note.
+	 *
+	 * The summary block is the authoritative source; the per-file verdicts
+	 * are the fallback for responses without one (older payloads, mocks).
 	 *
 	 * @param array<string, mixed> $body Last /results body.
 	 */
 	private function count_findings( array $body ): int {
 		$counts = $this->summary_counts( $body );
-		return $counts['malicious'] + $counts['suspicious'] + $counts['unknown'];
+		return $counts['malicious'] + $counts['suspicious'];
 	}
 
 	/**
@@ -431,12 +434,20 @@ final class ImunifyScanner implements \Integrum\SecurityScanner\Contracts\Scanne
 	/**
 	 * Builds the terminal "failed" status payload.
 	 *
+	 * The reason code lets the UI name the actual cause (state expiry vs
+	 * an unresolvable action vs repeated transport failures) instead of a
+	 * generic "Scan failed." — and it is logged regardless of WP_DEBUG, so
+	 * a production log distinguishes a stalled job from a server error.
+	 *
+	 * @param string $reason Machine-readable cause ('state_expired',
+	 *                       'unresolvable_action', 'status_failures').
 	 * @return array<string, mixed>
 	 */
-	private function failed_status(): array {
+	private function failed_status( string $reason = 'status_failures' ): array {
 		return array(
 			'status'       => 'failed',
 			'progress_pct' => 0,
+			'reason'       => $reason,
 		);
 	}
 

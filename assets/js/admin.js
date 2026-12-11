@@ -569,7 +569,7 @@
     const tries = attempt || 1;
     return fetchJSON("integrum_security_scanner_results", { job_id: jobId }).then(function(payload) {
       if (!payload || !payload.success) {
-        return { rows: [], failed: true };
+        throw new Error("results unavailable");
       }
       const rows = payload.data && payload.data.results || [];
       attachResults(rows);
@@ -1108,7 +1108,15 @@
       }
       hideScanNotice(statusSection);
       loadResults(jobId).then(function(res) {
-        showSummary(statusSection, status, res.rows, completed || total, payload.data.findings, payload.data.summary, res.failed);
+        showSummary(statusSection, {
+          status,
+          rows: res.rows,
+          scanned: completed || total,
+          findings: payload.data.findings,
+          summary: payload.data.summary,
+          failed: res.failed,
+          reason: payload.data.reason
+        });
         refreshHistory();
       });
     }
@@ -1124,47 +1132,63 @@
         }
       );
     }
-    function showSummary(statusSection2, status, rows, scanned, findings, summary, failed) {
+    function showSummary(statusSection2, data) {
       const summaryEl = statusSection2.parentElement ? statusSection2.parentElement.querySelector(".iss-scan-summary") : null;
       if (!summaryEl) {
         return;
       }
+      const rows = data.rows || [];
+      const scanned = data.scanned;
+      const findings = data.findings;
+      const summary = data.summary;
+      const failed = data.failed;
+      const payloadReason = data.reason;
       const i18n = CFG.i18n || {};
       let text;
       let skin;
-      let note = "";
+      const notes = [];
+      const status = data.status;
       if ("failed" === status) {
         text = i18n.scanFailed || "Scan failed.";
         skin = "iss-scan-summary--failed";
+        if ("state_expired" === payloadReason) {
+          notes.push(i18n.scanFailedExpired || "The scan was interrupted: its progress state expired while the scan was still running.");
+        } else if ("unresolvable_action" === payloadReason) {
+          notes.push(i18n.scanFailedUnresolved || "The scan was interrupted: the scanner requested a file that is not part of this scan.");
+        }
       } else {
-        const suspicious = "number" === typeof findings ? findings : rows.filter(function(row) {
-          return row.status && "clean" !== row.status;
+        const threats = "number" === typeof findings ? findings : rows.filter(function(row) {
+          return row.status && "clean" !== row.status && "unknown" !== row.status;
         }).length;
         const total = scanned || rows.length;
-        if (suspicious > 0) {
+        if (threats > 0) {
           const breakdown = verdictBreakdown(summary, i18n);
-          text = (i18n.scanCompletedFindings || "Scan completed: {scanned} files scanned \u2014 {threats} threats found ({breakdown}).").replace("{scanned}", String(total)).replace("{threats}", String(suspicious)).replace("{breakdown}", breakdown);
+          text = (i18n.scanCompletedFindings || "Scan completed: {scanned} files scanned \u2014 {threats} threats found ({breakdown}).").replace("{scanned}", String(total)).replace("{threats}", String(threats)).replace("{breakdown}", breakdown);
           if ("" === breakdown) {
             text = text.replace(/\s\(\s\)/, "");
           }
           skin = "iss-scan-summary--findings";
           if (rows.length === 0) {
-            note = failed ? i18n.scanFindingsListError || "The file list could not be loaded from the scanner. The counts above come from the scanner's own summary; the list is not available for this run." : i18n.scanFindingsNoList || "The scanner did not return the per-file list, so the files themselves are not shown. Run the scan again to list them.";
+            notes.push(failed ? i18n.scanFindingsListError || "The file list could not be loaded from the scanner after several attempts. The counts above are authoritative; the scan history below may hold the files from this run." : i18n.scanFindingsNoList || "The scanner did not return the per-file list, so the files themselves are not shown here. The counts above are authoritative; the scan history below may hold the files from this run.");
           }
         } else {
           text = (i18n.scanCompletedClean || "Scan completed: {scanned} files scanned \u2014 no threats found.").replace("{scanned}", String(total));
           skin = "iss-scan-summary--clean";
         }
+        const unknown = summary ? Number(summary.unknown) || 0 : 0;
+        if (unknown > 0) {
+          notes.push((i18n.scanUnknownNote || "{count} files were not scanned (no verdict yet). Run the scan again to cover them.").replace("{count}", String(unknown)));
+        }
       }
       summaryEl.textContent = text;
       summaryEl.className = "iss-scan-summary mb-4 rounded-lg border px-4 py-3 text-sm " + skin;
       summaryEl.hidden = false;
-      if ("" !== note) {
+      notes.forEach(function(note) {
         const noteEl = document.createElement("p");
         noteEl.className = "mt-1 text-xs opacity-75";
         noteEl.textContent = note;
         summaryEl.appendChild(noteEl);
-      }
+      });
     }
     function verdictBreakdown(summary, i18n) {
       if (!summary) {
@@ -1172,8 +1196,7 @@
       }
       const labels = {
         malicious: i18n.verdictMalicious || "malicious",
-        suspicious: i18n.verdictSuspicious || "suspicious",
-        unknown: i18n.verdictUnknown || "unknown"
+        suspicious: i18n.verdictSuspicious || "suspicious"
       };
       const parts = [];
       Object.keys(labels).forEach(function(key) {

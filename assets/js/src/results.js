@@ -22,12 +22,12 @@ const RESULTS_RETRY_DELAY_MS = 1500;
  * fetched at all, which is distinct from the scanner legitimately returning
  * an empty list once a job completes.
  *
- * Transport failures are retried, because the job pointer is cleared the
- * moment completion is observed and the job id exists only in this page:
- * a reload cannot re-issue this request (there is no active job left to
- * resolve), so the retry has to happen here. A refused response
- * (`success:false` — e.g. no job, forbidden) is not retried: it will not
- * change on a second attempt.
+ * Every failure is retried, including server-side refusals surfaced as
+ * `{success:false}` (the PHP layer converts 5xx load-shedding and 429 rate
+ * limits into a JSON error, and the API documents those responses as
+ * retryable). Reading results is idempotent, so extra attempts are safe.
+ * The retry happens client-side only: the job pointer is cleared the moment
+ * completion is observed, so a page reload cannot re-issue this request.
  *
  * @param {string} jobId          Job id.
  * @param {number} [attempt]      Current attempt, 1-based.
@@ -38,7 +38,7 @@ export function loadResults( jobId, attempt ) {
 	return fetchJSON( 'integrum_security_scanner_results', { job_id: jobId } )
 		.then( function ( payload ) {
 			if ( ! payload || ! payload.success ) {
-				return { rows: [], failed: true };
+				throw new Error( 'results unavailable' );
 			}
 			const rows = ( payload.data && payload.data.results ) || [];
 			attachResults( rows );

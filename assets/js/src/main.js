@@ -29,8 +29,9 @@ initResultsFilter();
 
 const jobIdInput = document.querySelector( '.iss-job-id' );
 if ( jobIdInput && jobIdInput.value ) {
-	// A scan was just started (one-shot transient): poll it and keep the
-	// progress bar in the visible area.
+	// A scan is running: the id comes from the one-shot "just started"
+	// transient or from the active-job fallback (page reload mid-scan —
+	// the poller must resume, it is the only driver of needs_* actions).
 	initPolling( jobIdInput.value );
 } else {
 	// No active scan: surface any pending form notice instead.
