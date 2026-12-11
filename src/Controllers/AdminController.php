@@ -346,11 +346,23 @@ final class AdminController {
 			return;
 		}
 
-		$this->active_job->start( $job_id );
+		try {
+			$this->active_job->start( $job_id );
+		} catch ( \InvalidArgumentException $e ) {
+			$this->logger->error( 'scan job id rejected', array() );
+			$this->redirect(
+				array(
+					'type'    => 'error',
+					'message' => __( 'The scanner returned an unexpected job id. Please try again in a moment.', 'integrum-security-scanner' ),
+					'scope'   => 'scan',
+				)
+			);
+			return;
+		}
 		// One-shot marker consumed by render() on the FIRST page load after the
-		// PRG redirect. It is NOT a persistent "scan in progress" flag: once
-		// consumed, a page reload no longer surfaces a running scan, so the UI
-		// returns to idle and the scan is not silently resumed by the poller.
+		// PRG redirect. Later loads fall back to the active-job pointer, so a
+		// reload resumes monitoring while the scan is still running; the
+		// pointer is cleared once completion is observed.
 		set_transient( 'integrum_security_scanner_started_job', $job_id, 5 * MINUTE_IN_SECONDS );
 
 		$this->redirect(
@@ -452,9 +464,19 @@ final class AdminController {
 	 * @param array<string, mixed> $status Last status payload (completed/total counters).
 	 */
 	private function record_history( string $job_id, array $status = array() ): void {
-		try {
-			$results = $this->scanner->get_results( $job_id );
-		} catch ( ScanException $e ) {
+		// The pointer is cleared right before this runs and nothing else
+		// archives the run, so one transient failure on the results read must
+		// not drop the run from the history: read is idempotent, try twice.
+		$results = null;
+		for ( $attempt = 0; $attempt < 2 && null === $results; $attempt++ ) {
+			try {
+				$results = $this->scanner->get_results( $job_id );
+			} catch ( ScanException $e ) {
+				$results = null;
+			}
+		}
+
+		if ( null === $results ) {
 			return;
 		}
 
@@ -521,34 +543,22 @@ final class AdminController {
 	/**
 	 * Resolves the job id from the request, falling back to the active job.
 	 *
-	 * The POST value is validated by sanitize_job_id() because job ids become
-	 * part of transient names.
+	 * The POST value is validated because job ids become part of transient
+	 * names; an invalid one is ignored in favour of the stored pointer.
 	 *
 	 * @return string Job id, or an empty string when there is none.
 	 */
 	private function resolve_job_id(): string {
 		// phpcs:disable WordPress.Security.NonceVerification.Missing -- both callers verify the AJAX nonce first.
 		if ( isset( $_POST['job_id'] ) ) {
-			return $this->sanitize_job_id( sanitize_text_field( wp_unslash( $_POST['job_id'] ) ) );
+			$job_id = ActiveJob::sanitize( sanitize_text_field( wp_unslash( $_POST['job_id'] ) ) );
+			if ( '' !== $job_id ) {
+				return $job_id;
+			}
 		}
 		// phpcs:enable WordPress.Security.NonceVerification.Missing
 
-		return $this->active_job->get();
-	}
-
-	/**
-	 * Validates a job id received from the browser.
-	 *
-	 * The id ends up in transient option names, which are limited to 191
-	 * characters, so an unexpected format is rejected instead of truncated.
-	 * The allowed set covers UUID/ULID-style ids while blocking whitespace,
-	 * control characters and path separators.
-	 *
-	 * @param string $job_id Raw job id.
-	 * @return string Valid id, or an empty string when rejected.
-	 */
-	private function sanitize_job_id( string $job_id ): string {
-		return 1 === preg_match( '/^[A-Za-z0-9._:-]{1,96}$/', $job_id ) ? $job_id : '';
+		return ActiveJob::sanitize( $this->active_job->get() );
 	}
 
 	/**
@@ -1133,8 +1143,9 @@ final class AdminController {
 	 *
 	 * Set by handle_start_scan() right before the PRG redirect and consumed
 	 * here on the first render so the UI shows the running scan exactly once.
-	 * Any subsequent load (reload, reopening the page) finds it gone and renders
-	 * the idle state, preventing the scan from being silently resumed.
+	 * Any subsequent load (reload, reopening the page) finds it gone and
+	 * render() falls back to the active-job pointer instead: a running scan
+	 * is resumed, a finished one lands on the idle screen.
 	 *
 	 * @return string Job id, or '' when no scan was just started.
 	 */

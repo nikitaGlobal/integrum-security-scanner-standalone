@@ -37,7 +37,7 @@ final class WpTransientJobStore implements JobStoreInterface {
 	 * options table (the map alone can be hundreds of KB on large sites), so
 	 * the rewrite is gated by a short-lived marker transient.
 	 */
-	private const TOUCH_INTERVAL = 1800;
+	private const TOUCH_INTERVAL = 30 * MINUTE_IN_SECONDS;
 
 	/**
 	 * {@inheritdoc}

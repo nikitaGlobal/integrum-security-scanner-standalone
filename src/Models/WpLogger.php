@@ -110,7 +110,8 @@ final class WpLogger implements LoggerInterface {
 		}
 
 		$context = $this->redactor->redact_context( $context );
-		$line    = '[' . gmdate( 'Y-m-d H:i:s' ) . '] ' . $level . ' ' . $message;
+		// One record per line: a remote-provided message must not forge entries.
+		$line    = '[' . gmdate( 'Y-m-d H:i:s' ) . '] ' . $level . ' ' . preg_replace( '/[\r\n]+/', ' ', $message );
 		if ( array() !== $context ) {
 			$encoded = wp_json_encode( $context );
 			if ( false !== $encoded ) {

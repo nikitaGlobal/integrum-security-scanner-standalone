@@ -42,10 +42,31 @@ final class ActiveJob {
 	 * Stores the job id and drops any stale refresh marker.
 	 *
 	 * @param string $job_id Scan job id.
+	 *
+	 * @throws \InvalidArgumentException When the id is rejected by sanitize().
 	 */
 	public function start( string $job_id ): void {
+		if ( '' === self::sanitize( $job_id ) ) {
+			throw new \InvalidArgumentException( 'Unsupported scan job id format.' );
+		}
+
 		set_transient( self::KEY, $job_id, self::TTL );
 		delete_transient( self::TOUCH_KEY );
+	}
+
+	/**
+	 * Validates a job id before it becomes part of a transient option name.
+	 *
+	 * option_name is limited to 191 characters, so an unexpected format is
+	 * rejected instead of truncated. The same rule is applied to ids coming
+	 * from the browser and to ids returned by the scanner, so a stored pointer
+	 * can always be echoed back by the page and accepted again.
+	 *
+	 * @param string $job_id Raw job id.
+	 * @return string Valid id, or an empty string when rejected.
+	 */
+	public static function sanitize( string $job_id ): string {
+		return 1 === preg_match( '/^[A-Za-z0-9._:-]{1,96}$/', $job_id ) ? $job_id : '';
 	}
 
 	/**
@@ -59,9 +80,17 @@ final class ActiveJob {
 	/**
 	 * Re-arms the pointer TTL, rate-limited to once per TOUCH_INTERVAL.
 	 *
+	 * Only the job the pointer already names is re-armed: a stale tab still
+	 * polling a previous job must not pull the pointer back onto it after a
+	 * newer scan has replaced it.
+	 *
 	 * @param string $job_id Scan job id.
 	 */
 	public function touch( string $job_id ): void {
+		if ( $job_id !== $this->get() ) {
+			return;
+		}
+
 		if ( false !== get_transient( self::TOUCH_KEY ) ) {
 			return;
 		}

@@ -18,6 +18,8 @@ const MAX_RETRY_DELAY_MS = 30000;
 // its own; this cap only stops the client from retrying forever when the
 // server is unreachable.
 const MAX_CONSECUTIVE_ERRORS = 5;
+// Server answers that no retry can turn around.
+const TERMINAL_MESSAGES = [ 'no job', 'forbidden' ];
 
 /**
  * Estimates remaining seconds from the scanned-bytes rate over the sample
@@ -92,7 +94,7 @@ export function initPolling( jobId ) {
 	 * abandoning the scan UI. Stops after MAX_CONSECUTIVE_ERRORS so an
 	 * unreachable server does not produce an endless retry loop.
 	 */
-	function handlePollFailure() {
+	function handlePollFailure( serverRefused ) {
 		if ( window.__llarStopped ) {
 			return; // Stop requested via the Stop button.
 		}
@@ -100,9 +102,12 @@ export function initPolling( jobId ) {
 		++consecutiveErrors;
 
 		if ( consecutiveErrors >= MAX_CONSECUTIVE_ERRORS ) {
-			// The job keeps running server-side — do not claim it failed.
-			progressLabel.textContent = ( CFG.i18n && CFG.i18n.connectionLost )
-				|| 'Connection lost. Reload the page to resume monitoring.';
+			// The job keeps running server-side — do not claim it failed. Only
+			// when the server itself kept answering with an error is the
+			// generic failure label the honest one.
+			progressLabel.textContent = serverRefused
+				? ( CFG.i18n && CFG.i18n.error ) || 'Scan failed. Please try again.'
+				: ( CFG.i18n && CFG.i18n.connectionLost ) || 'Connection lost. Reload the page to resume monitoring.';
 			return;
 		}
 
@@ -113,7 +118,15 @@ export function initPolling( jobId ) {
 
 	function onStatus( payload ) {
 		if ( ! payload || ! payload.success ) {
-			progressLabel.textContent = CFG.i18n ? CFG.i18n.error : 'error';
+			const message = payload && payload.data && payload.data.message;
+			if ( message && TERMINAL_MESSAGES.indexOf( message ) !== -1 ) {
+				// No job to monitor / not allowed: retrying cannot change this.
+				progressLabel.textContent = CFG.i18n ? CFG.i18n.error : 'error';
+				return;
+			}
+			// Any other refusal (expired nonce aside) may be transient: same
+			// backoff as a transport failure.
+			handlePollFailure( true );
 			return;
 		}
 

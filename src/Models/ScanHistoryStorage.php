@@ -90,7 +90,9 @@ final class ScanHistoryStorage {
 			'job_id'      => $job_id,
 			'finished_at' => $finished_at ?? time(),
 			'scanned'     => $scanned_total > 0 ? $scanned_total : $scanned,
-			'problems'    => $problems_total > 0 ? $problems_total : $problems,
+			// null means "not provided"; an explicit 0 is an authoritative
+			// "no threats" and must not fall back to counting rows.
+			'problems'    => null !== $problems_total ? $problems_total : $problems,
 			'files'       => $files,
 		);
 

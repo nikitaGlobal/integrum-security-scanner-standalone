@@ -1009,6 +1009,7 @@
   const STATUSES_DONE = ["completed", "done", "failed"];
   const MAX_RETRY_DELAY_MS = 3e4;
   const MAX_CONSECUTIVE_ERRORS = 5;
+  const TERMINAL_MESSAGES = ["no job", "forbidden"];
   function computeEta(window2, scanned, total) {
     if (total <= 0 || scanned <= 0 || window2.length < 2) {
       return null;
@@ -1045,13 +1046,13 @@
         handlePollFailure();
       });
     }
-    function handlePollFailure() {
+    function handlePollFailure(serverRefused) {
       if (window.__llarStopped) {
         return;
       }
       ++consecutiveErrors;
       if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
-        progressLabel.textContent = CFG.i18n && CFG.i18n.connectionLost || "Connection lost. Reload the page to resume monitoring.";
+        progressLabel.textContent = serverRefused ? CFG.i18n && CFG.i18n.error || "Scan failed. Please try again." : CFG.i18n && CFG.i18n.connectionLost || "Connection lost. Reload the page to resume monitoring.";
         return;
       }
       progressLabel.textContent = CFG.i18n && CFG.i18n.retrying || "Connection lost, retrying\u2026";
@@ -1060,7 +1061,12 @@
     }
     function onStatus(payload) {
       if (!payload || !payload.success) {
-        progressLabel.textContent = CFG.i18n ? CFG.i18n.error : "error";
+        const message = payload && payload.data && payload.data.message;
+        if (message && TERMINAL_MESSAGES.indexOf(message) !== -1) {
+          progressLabel.textContent = CFG.i18n ? CFG.i18n.error : "error";
+          return;
+        }
+        handlePollFailure(true);
         return;
       }
       const status = payload.data.status || "unknown";
