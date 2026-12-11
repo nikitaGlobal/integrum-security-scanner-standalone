@@ -1040,7 +1040,6 @@
     let consecutiveErrors = 0;
     function pollStatus() {
       fetchJSON("integrum_security_scanner_status", { job_id: jobId }).then(function(payload) {
-        consecutiveErrors = 0;
         onStatus(payload);
       }).catch(function() {
         handlePollFailure();
@@ -1069,6 +1068,7 @@
         handlePollFailure(true);
         return;
       }
+      consecutiveErrors = 0;
       const status = payload.data.status || "unknown";
       const pct = payload.data.progress_pct || 0;
       const currentFile = payload.data.current_file || "";

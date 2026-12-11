@@ -455,11 +455,15 @@ final class ImunifyScanner implements \Integrum\SecurityScanner\Contracts\Scanne
 	 * True when the per-job state has expired while the job still needs it.
 	 *
 	 * The file map / done set / progress transients expire after an hour. A
-	 * job that is still processing can no longer satisfy pending
-	 * needs_sha256 / needs_upload actions without that state, so it must be
-	 * surfaced as failed instead of spinning in "processing". The pending
-	 * list is not inspected: it may be trimmed or empty for one poll, and a
-	 * poller without state cannot drive the job either way.
+	 * job that is still processing AND still reports pending client actions
+	 * (needs_sha256 / needs_upload) can never finish without that state, so
+	 * it must be surfaced as failed instead of spinning in "processing".
+	 *
+	 * A missing map without pending actions is deliberately not a failure:
+	 * the job needs nothing from the client for this poll and the server
+	 * moves it on its own. Failing there would turn a single cache miss or
+	 * replication lag on a shared object cache into a dead scan. Should the
+	 * server request an action on a later poll, that poll fails the job.
 	 *
 	 * @param array<string, mixed> $map  Stored file map (empty when expired).
 	 * @param array<string, mixed> $body Last /results body.
@@ -473,8 +477,17 @@ final class ImunifyScanner implements \Integrum\SecurityScanner\Contracts\Scanne
 			return false; // Job finished; nothing left to drive.
 		}
 
-		// Expired only while the job is still processing server-side.
-		return 'processing' === $this->normalise_status( (string) ( $body['status'] ?? 'processing' ) );
+		if ( 'processing' !== $this->normalise_status( (string) ( $body['status'] ?? 'processing' ) ) ) {
+			return false; // Job already terminal server-side.
+		}
+
+		foreach ( (array) ( $body['files'] ?? array() ) as $row ) {
+			if ( is_array( $row ) && 'has_verdict' !== (string) ( $row['action'] ?? '' ) ) {
+				return true; // Pending client work, but the state to do it is gone.
+			}
+		}
+
+		return false;
 	}
 
 	/**

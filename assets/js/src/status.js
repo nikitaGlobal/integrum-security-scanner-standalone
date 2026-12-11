@@ -81,7 +81,6 @@ export function initPolling( jobId ) {
 	function pollStatus() {
 		fetchJSON( 'integrum_security_scanner_status', { job_id: jobId } )
 			.then( function ( payload ) {
-				consecutiveErrors = 0;
 				onStatus( payload );
 			} )
 			.catch( function () {
@@ -92,7 +91,10 @@ export function initPolling( jobId ) {
 	/**
 	 * Retries a failed status poll with exponential backoff instead of
 	 * abandoning the scan UI. Stops after MAX_CONSECUTIVE_ERRORS so an
-	 * unreachable server does not produce an endless retry loop.
+	 * unreachable server (or one that keeps refusing) does not produce an
+	 * endless retry loop.
+	 *
+	 * @param {boolean} [serverRefused] The server answered with {success:false} (as opposed to a transport failure).
 	 */
 	function handlePollFailure( serverRefused ) {
 		if ( window.__llarStopped ) {
@@ -129,6 +131,11 @@ export function initPolling( jobId ) {
 			handlePollFailure( true );
 			return;
 		}
+
+		// Reset only on a real success: a {success:false} answer is a failure
+		// too, and resetting before the check would restart the count on every
+		// poll, so the cap in handlePollFailure() could never be reached.
+		consecutiveErrors = 0;
 
 		const status = payload.data.status || 'unknown';
 		const pct = payload.data.progress_pct || 0;

@@ -80,14 +80,17 @@ final class ActiveJob {
 	/**
 	 * Re-arms the pointer TTL, rate-limited to once per TOUCH_INTERVAL.
 	 *
-	 * Only the job the pointer already names is re-armed: a stale tab still
-	 * polling a previous job must not pull the pointer back onto it after a
-	 * newer scan has replaced it.
+	 * A pointer naming another job is left alone: a stale tab still polling a
+	 * previous job must not pull the pointer back onto it after a newer scan
+	 * has replaced it. A missing pointer (evicted or expired) is re-created
+	 * for the job that is demonstrably still being polled, so a reload can
+	 * resume it.
 	 *
 	 * @param string $job_id Scan job id.
 	 */
 	public function touch( string $job_id ): void {
-		if ( $job_id !== $this->get() ) {
+		$current = $this->get();
+		if ( '' !== $current && $current !== $job_id ) {
 			return;
 		}
 
