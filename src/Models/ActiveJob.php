@@ -58,15 +58,22 @@ final class ActiveJob {
 	 * Validates a job id before it becomes part of a transient option name.
 	 *
 	 * option_name is limited to 191 characters, so an unexpected format is
-	 * rejected instead of truncated. The same rule is applied to ids coming
-	 * from the browser and to ids returned by the scanner, so a stored pointer
-	 * can always be echoed back by the page and accepted again.
+	 * rejected instead of truncated. The rule is the same for ids coming from
+	 * the browser and ids returned by the scanner, so a stored pointer can
+	 * always be echoed back by the page and accepted again.
+	 *
+	 * Any printable, non-space ASCII character is accepted: the id is used as
+	 * a transient-name fragment (not a path), escaped in HTML and
+	 * URL-encoded in requests, so the only real constraints are length and
+	 * the absence of whitespace/control characters. A narrow allow-list
+	 * rejected valid ids with base64 or GUID-brace characters and left the
+	 * server-side job orphaned.
 	 *
 	 * @param string $job_id Raw job id.
 	 * @return string Valid id, or an empty string when rejected.
 	 */
 	public static function sanitize( string $job_id ): string {
-		return 1 === preg_match( '/^[A-Za-z0-9._:-]{1,96}$/', $job_id ) ? $job_id : '';
+		return 1 === preg_match( '/^[\x21-\x7E]{1,96}$/', $job_id ) ? $job_id : '';
 	}
 
 	/**

@@ -18,7 +18,8 @@ const MAX_RETRY_DELAY_MS = 30000;
 // its own; this cap only stops the client from retrying forever when the
 // server is unreachable.
 const MAX_CONSECUTIVE_ERRORS = 5;
-// Server answers that no retry can turn around.
+// Server answers that no retry can turn around (machine-readable first).
+const TERMINAL_CODES = [ 'no_job', 'forbidden', 'auth' ];
 const TERMINAL_MESSAGES = [ 'no job', 'forbidden' ];
 
 /**
@@ -104,11 +105,11 @@ export function initPolling( jobId ) {
 		++consecutiveErrors;
 
 		if ( consecutiveErrors >= MAX_CONSECUTIVE_ERRORS ) {
-			// The job keeps running server-side — do not claim it failed. Only
-			// when the server itself kept answering with an error is the
-			// generic failure label the honest one.
+			// The job keeps running server-side — do not claim it failed. A
+			// server that kept refusing is not a lost connection either: say
+			// plainly that the state is unknown and a reload will re-check.
 			progressLabel.textContent = serverRefused
-				? ( CFG.i18n && CFG.i18n.error ) || 'Scan failed. Please try again.'
+				? ( CFG.i18n && CFG.i18n.scanStatusError ) || 'The scanner could not be reached after several attempts. The scan may still be running; reload the page to check its status.'
 				: ( CFG.i18n && CFG.i18n.connectionLost ) || 'Connection lost. Reload the page to resume monitoring.';
 			return;
 		}
@@ -120,9 +121,12 @@ export function initPolling( jobId ) {
 
 	function onStatus( payload ) {
 		if ( ! payload || ! payload.success ) {
-			const message = payload && payload.data && payload.data.message;
-			if ( message && TERMINAL_MESSAGES.indexOf( message ) !== -1 ) {
-				// No job to monitor / not allowed: retrying cannot change this.
+			const data = ( payload && payload.data ) || {};
+			const terminalByCode = data.code && TERMINAL_CODES.indexOf( data.code ) !== -1;
+			const terminalByMessage = ! data.code && data.message && TERMINAL_MESSAGES.indexOf( data.message ) !== -1;
+			if ( terminalByCode || terminalByMessage ) {
+				// No job to monitor / not allowed / auth rejected: retrying
+				// cannot change this.
 				progressLabel.textContent = CFG.i18n ? CFG.i18n.error : 'error';
 				return;
 			}

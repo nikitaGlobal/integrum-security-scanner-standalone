@@ -166,6 +166,7 @@ final class AdminController {
 					'scanUnknownNote'       => __( '{count} files were not scanned (no verdict yet). Run the scan again to cover them.', 'integrum-security-scanner' ),
 					'scanFailedExpired'     => __( 'The scan was interrupted: its progress state expired while the scan was still running.', 'integrum-security-scanner' ),
 					'scanFailedUnresolved'  => __( 'The scan was interrupted: the scanner requested a file that is not part of this scan.', 'integrum-security-scanner' ),
+					'scanStatusError'       => __( 'The scanner could not be reached after several attempts. The scan may still be running; reload the page to check its status.', 'integrum-security-scanner' ),
 					'verdictMalicious'      => __( 'malicious', 'integrum-security-scanner' ),
 					'verdictSuspicious'     => __( 'suspicious', 'integrum-security-scanner' ),
 					'scanFailed'            => __( 'Scan failed.', 'integrum-security-scanner' ),
@@ -349,7 +350,14 @@ final class AdminController {
 		try {
 			$this->active_job->start( $job_id );
 		} catch ( \InvalidArgumentException $e ) {
-			$this->logger->error( 'scan job id rejected', array() );
+			$this->logger->error(
+				'scan job id rejected',
+				array(
+					'length'    => strlen( $job_id ),
+					'job_id'    => $job_id,
+					'hint'      => 'job id does not match the transient-safe format (printable ASCII, 1-96 chars)',
+				)
+			);
 			$this->redirect(
 				array(
 					'type'    => 'error',
@@ -381,30 +389,51 @@ final class AdminController {
 		check_ajax_referer( self::NONCE_POLL, 'nonce' );
 
 		if ( ! current_user_can( self::CAPABILITY ) ) {
-			wp_send_json_error( array( 'message' => 'forbidden' ), 403 );
+			wp_send_json_error(
+				array(
+					'message' => 'forbidden',
+					'code'    => 'forbidden',
+				),
+				403
+			);
 		}
 
 		$job_id = $this->resolve_job_id();
 
 		if ( '' === $job_id ) {
-			wp_send_json_error( array( 'message' => 'no job' ) );
+			wp_send_json_error(
+				array(
+					'message' => 'no job',
+					'code'    => 'no_job',
+				)
+			);
 		}
 
 		try {
 			$status = $this->scanner->get_status( $job_id );
 		} catch ( ScanException $e ) {
-			wp_send_json_error( array( 'message' => $e->getMessage() ) );
+			wp_send_json_error(
+				array(
+					'message' => $e->getMessage(),
+					'code'    => 401 === $e->getCode() ? 'auth' : 'scan_error',
+				)
+			);
 		}
 
 		if ( in_array( $status['status'], array( 'completed', 'done', 'failed' ), true ) ) {
-			$this->active_job->clear();
-
 			// Archive the run once, at the moment completion is first observed.
 			// Failed scans are not archived: an empty "0 problems" row would read
 			// as a clean scan. record() is idempotent per job, so a repeat poll
 			// (or the results fetch racing it) cannot duplicate the entry.
-			if ( in_array( $status['status'], array( 'completed', 'done' ), true ) ) {
-				$this->record_history( $job_id, $status );
+			$archived = in_array( $status['status'], array( 'completed', 'done' ), true )
+				? $this->record_history( $job_id, $status )
+				: true;
+
+			// Drop the pointer only once the run is archived. If the results
+			// read failed, keeping it lets the next page load (or poll) retry
+			// the archive instead of silently losing the history row.
+			if ( $archived ) {
+				$this->active_job->clear();
 			}
 		} else {
 			// Keep the job pointer alive while the page keeps polling: long
@@ -462,28 +491,24 @@ final class AdminController {
 	 *
 	 * @param string               $job_id Job id.
 	 * @param array<string, mixed> $status Last status payload (completed/total counters).
+	 * @return bool True when the run is in the history (newly archived or already
+	 *              present), false when the results read failed.
 	 */
-	private function record_history( string $job_id, array $status = array() ): void {
-		// The pointer is cleared right before this runs and nothing else
-		// archives the run, so one transient failure on the results read must
-		// not drop the run from the history: read is idempotent, try twice.
-		$results = null;
-		for ( $attempt = 0; $attempt < 2 && null === $results; $attempt++ ) {
-			try {
-				$results = $this->scanner->get_results( $job_id );
-			} catch ( ScanException $e ) {
-				$results = null;
-			}
-		}
-
-		if ( null === $results ) {
-			return;
+	private function record_history( string $job_id, array $status = array() ): bool {
+		// A single read: scanner->get_results() already retries once on 5xx /
+		// transport errors. A failure is not fatal — the caller keeps the
+		// active-job pointer so the archive is retried on the next load —
+		// instead of stacking up to four HTTP calls in this poll.
+		try {
+			$results = $this->scanner->get_results( $job_id );
+		} catch ( ScanException $e ) {
+			return false;
 		}
 
 		$scanned  = max( (int) ( $status['completed'] ?? 0 ), (int) ( $status['total'] ?? 0 ) );
 		$findings = isset( $status['findings'] ) ? (int) $status['findings'] : null;
 
-		$this->history->record( $job_id, $results, null, $scanned > 0 ? $scanned : null, $findings );
+		return null !== $this->history->record( $job_id, $results, null, $scanned > 0 ? $scanned : null, $findings );
 	}
 
 	/**

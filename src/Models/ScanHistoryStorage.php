@@ -19,10 +19,15 @@ namespace Integrum\SecurityScanner\Models;
  *   finished_at int     Unix timestamp of the moment completion was observed.
  *   scanned     int     Files checked in the run (status counters preferred;
  *                       counting result rows is the fallback).
- *   problems    int     Non-clean verdicts (infected/suspicious/error).
- *   files       array   Problem files only, capped to MAX_FILES, in the same
- *                       row shape serialize_results() produces so the JS tree
- *                       renderer (renderFile) can consume them as-is.
+ *   problems    int     Threat findings: malicious + suspicious (authoritative
+ *                       count from the status summary when provided; counting
+ *                       non-clean, non-unknown rows is the fallback). `unknown`
+ *                       means "no verdict yet" and is not a threat.
+ *   files       array   Problem files only (malicious/suspicious), capped to
+ *                       MAX_FILES, in the same row shape serialize_results()
+ *                       produces so the JS tree renderer (renderFile) can
+ *                       consume them as-is. Unknown-verdict rows are excluded
+ *                       so the count and the drill-down list agree.
  */
 final class ScanHistoryStorage {
 
@@ -70,7 +75,7 @@ final class ScanHistoryStorage {
 			}
 
 			++$scanned;
-			if ( 'clean' === $result->status ) {
+			if ( 'clean' === $result->status || 'unknown' === $result->status ) {
 				continue;
 			}
 
